@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>HEXXAGON – Kernduell</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{display:flex;flex-direction:column;background:#020617;color:#e2e8f0;font-family:system-ui,-apple-system,sans-serif;overflow:hidden}header{padding:10px 14px;text-align:center}h1{font-size:1.35rem;margin:0;letter-spacing:.22em}#status{margin:5px 0 0;min-height:1.2em;color:#94a3b8}main{flex:1;min-height:0}canvas{display:block;width:100%;height:100%;touch-action:none}footer{display:flex;gap:8px;padding:10px;justify-content:center}button{min-height:44px;padding:10px 16px;border:1px solid #475569;border-radius:10px;background:#1e293b;color:#f8fafc;font:inherit;font-weight:600;cursor:pointer}button:hover{background:#334155}button:disabled{opacity:.45;cursor:default}.modal{display:none;position:fixed;inset:0;z-index:2;align-items:center;justify-content:center;padding:20px;background:rgba(2,6,23,.88)}.modal.show{display:flex}.panel{width:100%;max-width:430px;max-height:90vh;overflow:auto;padding:22px;border:1px solid #334155;border-radius:16px;background:#0f172a;text-align:center;box-shadow:0 20px 60px #000}.panel h2{margin-top:0;letter-spacing:.12em}.panel p{line-height:1.5;color:#cbd5e1}.panel button{margin:5px}.hint{font-size:.9rem;color:#94a3b8!important}details{margin-top:14px;text-align:left}summary{cursor:pointer;color:#67e8f9}pre{max-height:30vh;overflow:auto;padding:10px;border-radius:8px;background:#020617;white-space:pre-wrap;text-align:left}@media(max-height:500px){header{padding:4px 10px}h1{font-size:1rem}footer{padding:5px}button{min-height:40px;padding:7px 12px}}
+</style>
+</head>
+<body>
+<header><h1>HEXXAGON</h1><p id="status">Wähle einen Modus.</p></header>
+<main><canvas id="game" aria-label="Hexagonales Kernduell-Spielfeld"></canvas></main>
+<footer><button id="endBtn" disabled>Zug beenden</button><button id="menuBtn">Modus</button></footer>
+<div id="modal" class="modal"><div id="modalContent" class="panel"></div></div>
+<script>
+'use strict';
+const SQ3=Math.sqrt(3);
+const DIRS=[[1,0],[1,-1],[0,-1],[-1,0],[-1,1],[0,1]];
+const ENERGY=new Set(['0,-2','0,2','2,-2','-2,2','-1,-1','1,1']);
+const COLORS=['#22d3ee','#fb923c'];
+const CELLS=[];
+for(let q=-3;q<=3;q++)for(let r=-3;r<=3;r++)if(Math.max(Math.abs(q),Math.abs(r),Math.abs(q+r))<=3)CELLS.push({q,r});
+let state=null,ready=false,canvas=null,ctx=null,W=0,H=0,S=30,stars=[];
+const key=(q,r)=>q+','+r;
+const inside=(q,r)=>Math.max(Math.abs(q),Math.abs(r),Math.abs(q+r))<=3;
+const neighbors=(q,r)=>DIRS.map(d=>({q:q+d[0],r:r+d[1]})).filter(c=>inside(c.q,c.r));
+const hexDist=(a,b)=>(Math.abs(a.q-b.q)+Math.abs(a.r-b.r)+Math.abs(a.q+a.r-b.q-b.r))/2;
+const unitById=id=>state.units.find(u=>u.id===id);
+const unitAt=(q,r)=>state.units.find(u=>u.q===q&&u.r===r);
+const coreAt=(q,r)=>state.cores.findIndex(c=>c.q===q&&c.r===r);
+function newGame(mode){
+ state={mode,turn:0,round:1,ap:2,selected:null,winner:null,reason:'',busy:false,
+  cores:[{q:-3,r:0,hp:6},{q:3,r:0,hp:6}],
+  units:[
+   {id:0,p:0,q:-3,r:1,hp:2},{id:1,p:0,q:-2,r:1,hp:2},{id:2,p:0,q:-2,r:0,hp:2},
+   {id:3,p:1,q:3,r:-1,hp:2},{id:4,p:1,q:2,r:-1,hp:2},{id:5,p:1,q:2,r:0,hp:2}
+  ]};
+ beginTurn();
+}
+function beginTurn(){
+ state.ap=2;state.selected=null;
+ const p=state.turn;
+ if(state.units.some(u=>u.p===p&&ENERGY.has(key(u.q,u.r))))state.cores[p].hp=Math.min(6,state.cores[p].hp+1);
+ state.busy=state.mode==='ai'&&p===1;
+}
+function legalMoves(id){
+ if(!state||state.ap<=0||state.winner!==null)return[];
+ const u=unitById(id);if(!u||u.p!==state.turn)return[];
+ return neighbors(u.q,u.r).filter(c=>!unitAt(c.q,c.r)&&coreAt(c.q,c.r)<0);
+}
+function legalAttacks(id){
+ if(!state||state.ap<=0||state.winner!==null)return[];
+ const u=unitById(id);if(!u||u.p!==state.turn)return[];
+ const out=[];
+ for(const c of neighbors(u.q,u.r)){
+  const t=unitAt(c.q,c.r);
+  if(t&&t.p!==u.p)out.push({type:'attack',kind:'unit',id:u.id,targetId:t.id,q:c.q,r:c.r,p:t.p,hp:t.hp});
+  const ci=coreAt(c.q,c.r);
+  if(ci>=0&&ci!==u.p)out.push({type:'attack',kind:'core',id:u.id,q:c.q,r:c.r,p:ci});
+ }
+ return out;
+}
+function doMove(id,q,r){
+ if(!state||state.winner!==null||state.ap<=0)return false;
+ if(!legalMoves(id).some(c=>c.q===q&&c.r===r))return false;
+ const u=unitById(id);u.q=q;u.r=r;state.ap--;state.selected=null;afterAction();return true;
+}
+function doAttack(a){
+ if(!state||state.winner!==null||state.ap<=0)return false;
+ if(!legalAttacks(a.id).some(x=>x.kind===a.kind&&x.q===a.q&&x.r===a.r&&(a.kind!=='unit'||x.targetId===a.targetId)))return false;
+ state.ap--;
+ if(a.kind==='unit'){const t=unitById(a.targetId);if(t)t.hp--;}
+ else state.cores[a.p].hp--;
+ state.selected=null;afterAction();return true;
+}
+function handleCell(q,r){
+ if(!state||state.winner!==null||state.busy)return;
+ const u=unitAt(q,r);
+ if(state.selected!==null){
+  if(u&&u.p===state.turn&&state.ap>0)state.selected=state.selected===u.id?null:u.id;
+  else if(legalMoves(state.selected).some(c=>c.q===q&&c.r===r)){doMove(state.selected,q,r);return;}
+  else{
+   const a=legalAttacks(state.selected).find(x=>x.q===q&&x.r===r);
+   if(a){doAttack(a);return;}
+  }
+ }else if(u&&u.p===state.turn&&state.ap>0)state.selected=u.id;
+ if(ready){render();updateUI();}
+}
+function checkWin(){
+ if(!state||state.winner!==null)return true;
+ const alive=p=>state.units.some(u=>u.p===p);
+ if(state.cores[1].hp<=0||!alive(1)){
+  state.winner=0;
+  state.reason=state.cores[1].hp<=0?'Spieler 1 gewinnt: Der gegnerische Kern wurde zerstört.':'Spieler 1 gewinnt: Alle gegnerischen Einheiten wurden besiegt.';
+ }else if(state.cores[0].hp<=0||!alive(0)){
+  state.winner=1;
+  state.reason=state.cores[0].hp<=0?'Spieler 2 gewinnt: Der gegnerische Kern wurde zerstört.':'Spieler 2 gewinnt: Alle gegnerischen Einheiten wurden besiegt.';
+ }else if(state.round>12){
+  const c0=state.cores[0].hp,c1=state.cores[1].hp;
+  const u0=state.units.filter(u=>u.p===0).reduce((s,u)=>s+u.hp,0);
+  const u1=state.units.filter(u=>u.p===1).reduce((s,u)=>s+u.hp,0);
+  if(c0!==c1){state.winner=c0>c1?0:1;state.reason=`Spieler ${state.winner+1} gewinnt nach 12 Runden durch mehr Kern-Lebenspunkte.`;}
+  else if(u0!==u1){state.winner=u0>u1?0:1;state.reason=`Spieler ${state.winner+1} gewinnt nach 12 Runden durch mehr Einheiten-Lebenspunkte.`;}
+  else{state.winner='draw';state.reason='Remis nach 12 Runden.';}
+ }
+ return state.winner!==null;
+}
+function afterAction(){
+ state.units=state.units.filter(u=>u.hp>0);
+ checkWin();
+ if(ready){render();updateUI();if(state.winner!==null)showEnd();}
+}
+function endTurn(){
+ if(!state||state.winner!==null||state.busy)return;
+ if(state.turn===0)state.turn=1;
+ else{
+  if(state.round>=12){state.round=13;state.selected=null;afterAction();return;}
+  state.round++;state.turn=0;
+ }
+ beginTurn();afterAction();
+ if(state.busy&&ready)setTimeout(aiTurn,350);
+}
+function aiActions(){
+ const acts=[],enemy=1-state.turn,core=state.cores[enemy];
+ for(const u of state.units.filter(u=>u.p===state.turn)){
+  for(const c of legalMoves(u.id)){
+   let score=(hexDist(u,core)-hexDist(c,core))*2+(ENERGY.has(key(c.q,c.r))?4:0);
+   if(neighbors(c.q,c.r).some(n=>{const e=unitAt(n.q,n.r);return e&&e.p===enemy;}))score-=2;
+   acts.push({type:'move',id:u.id,q:c.q,r:c.r,score});
+  }
+  for(const a of legalAttacks(u.id))acts.push({...a,score:a.kind==='core'?10:8+(a.hp===1?4:0)});
+ }
+ acts.sort((a,b)=>b.score-a.score||Math.random()-.5);
+ return acts;
+}
+function aiTurn(){
+ if(!state||state.mode!=='ai'||state.turn!==1||state.winner!==null)return;
+ state.busy=true;
+ let guard=0;
+ while(state.ap>0&&state.winner===null&&guard++<4){
+  const actions=aiActions();if(!actions.length)break;
+  const a=actions[0];
+  if(a.type==='move')doMove(a.id,a.q,a.r);else doAttack(a);
+ }
+ state.busy=false;
+ if(state.winner===null)endTurn();
+ if(ready){render();updateUI();if(state.winner!==null)showEnd();}
+}
+function center(q,r){return{x:W/2+SQ3*S*(q+r/2),y:H/2+1.5*S*r};}
+function hexPath(x,y,r){
+ ctx.beginPath();
+ for(let i=0;i<6;i++){
+  const a=(-90+60*i)*Math.PI/180,px=x+r*Math.cos(a),py=y+r*Math.sin(a);
+  if(i)ctx.lineTo(px,py);else ctx.moveTo(px,py);
+ }
+ ctx.closePath();
+}
+function render(){
+ if(!ctx)return;
+ ctx.fillStyle='#020617';ctx.fillRect(0,0,W,H);
+ for(const s of stars){ctx.fillStyle=`rgba(148,163,184,${s.a})`;ctx.fillRect(s.x*W,s.y*H,s.r,s.r);}
+ if(!state)return;
+ const moves=state.selected!==null&&!state.busy?legalMoves(state.selected):[];
+ const attacks=state.selected!==null&&!state.busy?legalAttacks(state.selected):[];
+ for(const c of CELLS){
+  const p=center(c.q,c.r),k=key(c.q,c.r),u=unitAt(c.q,c.r);
+  const isMove=moves.some(m=>m.q===c.q&&m.r===c.r),isAttack=attacks.some(a=>a.q===c.q&&a.r===c.r);
+  hexPath(p.x,p.y,S*.92);
+  ctx.fillStyle=isAttack?'rgba(248,113,113,.35)':isMove?'rgba(250,204,21,.25)':ENERGY.has(k)?'#164e63':'#0f172a';
+  ctx.fill();
+  const selected=u&&u.id===state.selected;
+  ctx.lineWidth=selected?3:1;ctx.strokeStyle=selected?'#f8fafc':'#334155';ctx.stroke();
+  if(ENERGY.has(k)){
+   ctx.fillStyle='#67e8f9';ctx.font=`${Math.max(10,S*.25)}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('E',p.x,p.y);
+  }
+ }
+ state.cores.forEach((c,i)=>{
+  const p=center(c.q,c.r);ctx.beginPath();ctx.arc(p.x,p.y,S*.42,0,Math.PI*2);ctx.fillStyle=COLORS[i];ctx.fill();ctx.lineWidth=2;ctx.strokeStyle='#e2e8f0';ctx.stroke();
+  ctx.fillStyle='#020617';ctx.font=`bold ${Math.max(11,S*.28)}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText('K'+c.hp,p.x,p.y);
+ });
+ for(const u of state.units){
+  const p=center(u.q,u.r);ctx.beginPath();ctx.arc(p.x,p.y,S*.25,0,Math.PI*2);ctx.fillStyle=COLORS[u.p];ctx.fill();ctx.lineWidth=1;ctx.strokeStyle='#020617';ctx.stroke();
+  ctx.fillStyle='#020617';ctx.font=`bold ${Math.max(10,S*.28)}px system-ui`;ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillText(u.hp,p.x,p.y);
+ }
+}
+function resize(){
+ if(!canvas||!ctx)return;
+ const rect=canvas.getBoundingClientRect(),dpr=window.devicePixelRatio||1;
+ W=Math.max(1,rect.width);H=Math.max(1,rect.height);canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);ctx.setTransform(dpr,0,0,dpr,0,0);
+ S=Math.max(10,Math.min((W-20)/(7*SQ3),(H-20)/11));render();
+}
+function cellAt(x,y){
+ let best=null,bd=S;
+ for(const c of CELLS){const p=center(c.q,c.r),d=Math.hypot(x-p.x,y-p.y);if(d<bd){bd=d;best=c;}}
+ return best;
+}
+function onPointer(e){
+ if(!state)return;
+ const r=canvas.getBoundingClientRect(),c=cellAt(e.clientX-r.left,e.clientY-r.top);
+ if(c)handleCell(c.q,c.r);
+}
+function updateUI(){
+ const status=document.getElementById('status'),end=document.getElementById('endBtn');
+ if(!state){status.textContent='Wähle einen Modus.';end.disabled=true;return;}
+ if(state.winner!==null){status.textContent=state.reason;end.disabled=true;}
+ else if(state.busy){status.textContent=`Runde ${state.round}/12 · KI ist am Zug …`;end.disabled=true;}
+ else{
+  const name=state.mode==='ai'?(state.turn===0?'Spieler 1':'KI'):(state.turn===0?'Spieler 1':'Spieler 2');
+  status.textContent=`Runde ${state.round}/12 · ${name} · ${state.ap} AP`;
+ }
+ end.disabled=state.winner!==null||state.busy;
+}
+function showStart(){
+ if(!ready)return;
+ state=null;
+ const modal=document.getElementById('modal'),box=document.getElementById('modalContent');
+ modal.classList.add('show');
+ box.innerHTML='<h2>HEXXAGON</h2><p>Kernduell auf 37 Hex-Feldern.</p><p class="hint">Pro Zug 2 Aktionspunkte: bewegt eine Einheit oder greife einen angrenzenden Gegner an. Energie-Felder regenerieren deinen Kern.</p><button id="aiBtn">Gegen KI</button><button id="localBtn">Lokal zu zweit</button><p class="hint">Version 0.2.0 · Prototyp</p><details><summary>Über das Spiel · 100 KB Games</summary><p>Ein Hobbyprojekt von Benjamin Stenzel.<br>Entwickelt mit Unterstützung künstlicher Intelligenz (Mistral AI).<br>Freeware im Shareware-Geist. Kostenlos, werbefrei und offline.<br>Private Weitergabe ist ausdrücklich erwünscht.<br>Kleine Spiele. Großer Spielspaß.</p></details>';
+ document.getElementById('aiBtn').onclick=()=>startGame('ai');
+ document.getElementById('localBtn').onclick=()=>startGame('local');
+ render();updateUI();
+}
+function startGame(mode){
+ newGame(mode);document.getElementById('modal').classList.remove('show');render();updateUI();
+}
+function showEnd(){
+ if(!ready||!state||state.winner===null)return;
+ const text=state.winner==='draw'?'Remis':`Spieler ${state.winner+1} gewinnt`;
+ const modal=document.getElementById('modal'),box=document.getElementById('modalContent');
+ modal.classList.add('show');
+ box.innerHTML=`<h2>${text}</h2><p>${state.reason}</p><button id="againBtn">Nochmal</button><button id="modeBtn">Modus wählen</button>`;
+ document.getElementById('againBtn').onclick=()=>startGame(state.mode);
+ document.getElementById('modeBtn').onclick=showStart;
+}
+function showError(message){
+ if(!ready)return;
+ const modal=document.getElementById('modal'),box=document.getElementById('modalContent');
+ modal.classList.add('show');
+ box.innerHTML='<h2>Unerwarteter Fehler</h2><p>Das Spiel wurde kontrolliert unterbrochen.</p><pre></pre><button id="errorMenu">Modus wählen</button>';
+ box.querySelector('pre').textContent=String(message);
+ document.getElementById('errorMenu').onclick=showStart;
+}
+function init(){
+ canvas=document.getElementById('game');ctx=canvas.getContext('2d');ready=true;
+ stars=Array.from({length:70},()=>({x:Math.random(),y:Math.random(),r:Math.random()*1.5+.5,a:Math.random()*.5+.2}));
+ document.getElementById('endBtn').onclick=endTurn;
+ document.getElementById('menuBtn').onclick=showStart;
+ canvas.addEventListener('pointerdown',onPointer);
+ window.addEventListener('resize',resize);
+ window.addEventListener('error',e=>showError(e.message));
+ resize();showStart();
+}
+if(typeof document!=='undefined')init();
+</script>
+</body>
+</html>
